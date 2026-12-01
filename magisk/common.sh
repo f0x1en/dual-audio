@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Shared helpers for service.sh and action.sh. Source with: . $MODDIR/common.sh
+# Shared helpers for action.sh and calibrate.sh. Source with: . $MODDIR/common.sh
 T=/data/data/com.termux/files
 JAR=/data/local/tmp/snapcap.jar
 LOG=/data/local/tmp/snapcast-host.log
@@ -11,6 +11,7 @@ pids() {
 server_running() { [ -n "$(pids 'usr/bin/snapserver')" ]; }
 capture_running() { [ -n "$(pids 'app_process / SnapCap [0-9]')" ]; }
 advertise_running() { [ -n "$(pids 'app_process / SnapCap advertise')" ]; }
+autocal_running() { [ -n "$(pids 'app_process / SnapCap autocal')" ]; }
 
 server_start() {
   local uid label
@@ -37,10 +38,21 @@ capture_stop() {
   kill $(pids 'app_process / SnapCap [0-9]|cat > .*usr/tmp/snapfifo') 2>/dev/null
 }
 
+# Stop everything action.sh started
+party_stop() {
+  capture_stop
+  kill $(pids 'app_process / SnapCap (advertise|autocal)|darkhttpd|usr/bin/snapserver') 2>/dev/null
+}
+
 # Announce the server via mDNS so Snapcast apps find it without an IP
 advertise_start() {
-  cp $MODDIR/snapcap.jar $JAR && chmod 644 $JAR
   setsid su 2000 -c "CLASSPATH=$JAR app_process / SnapCap advertise 1704" > /data/local/tmp/snapadvertise.log 2>&1 < /dev/null &
+}
+
+# Measure each new phone's output delay with the host mic and set its
+# Snapcast latency, once per phone. Needs the inet group for the control port.
+autocal_start() {
+  setsid su 2000 -g 2000 -G 3003 -c "CLASSPATH=$JAR app_process / SnapCap autocal" > /data/local/tmp/snapcal.log 2>&1 < /dev/null &
 }
 
 APK_DIR=$T/home/apk

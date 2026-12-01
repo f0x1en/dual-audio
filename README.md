@@ -11,7 +11,8 @@ One rooted Android phone is the host. It captures the audio of any app (Spotify,
   - The Snapcast app is excluded from the capture, so the host plays the stream itself, in sync with everyone else, without an echo loop.
   - Captured apps are muted on the host. You only hear them through Snapcast.
 - **SnapCap advertise** announces the server via mDNS (`_snapcast._tcp`), so Snapcast apps find the host on Wi-Fi or on the host's hotspot without typing an IP.
-- A **Magisk module** (`magisk/`) starts snapserver and the announcement at boot. Its Action button switches the capture on and off.
+- **SnapCap autocal** measures each new phone's output delay with the host's microphone and sets its Snapcast latency (see [Sync between phone models](#sync-between-phone-models)).
+- A **Magisk module** (`magisk/`). Its Action button switches the whole party on and off. Nothing runs at boot.
 
 ## Requirements
 
@@ -48,16 +49,24 @@ SnapCap is built on the host phone, against the phone's own framework, so no And
 
 ## Use
 
-1. Unlock the host after boot. snapserver starts by itself.
-2. In Magisk, open Modules and tap **Action** on **Snapcast Host**. Capture is now on, and the output shows the host's IP.
-3. Open Snapcast on the host and on every other phone, then press play.
+1. In Magisk, open Modules and tap **Action** on **Snapcast Host**. This starts snapserver, the announcement, latency calibration and capture. The output shows the host's IP.
+2. Open Snapcast on the host and on every other phone, then press play.
    - A phone that never connected before finds the host by itself.
    - A phone that connected on another network before: open its server settings, wait for the address to fill in, tap OK.
    - A phone without the Snapcast app: open `http://<host-ip>:1781/snapcast.apk` in its browser and install it. The host serves its own installed copy with darkhttpd. The Action output shows the full link.
-4. Play music in any app on the host.
-5. Tap **Action** again to turn capture off. The host then plays audio normally.
+3. Play music in any app on the host.
+4. Tap **Action** again to stop everything. The host then plays audio normally.
 
-To fix a small constant offset between phones, set the latency per phone in the web UI at `http://<host-ip>:1780`.
+### Sync between phone models
+
+Snapcast keeps the clocks in sync, but every phone model adds its own fixed output delay (audio driver, DSP, Bluetooth). Two models can then play a constant few ms to 100+ ms apart.
+
+The host fixes this by itself. When a phone connects for the first time, the host plays a short chirp once per second, first on its own speaker, then on that phone, and records both with its microphone. The difference becomes that phone's Snapcast latency. Snapcast stores it per phone, so this happens once per phone. The music on that phone and the host pauses for about 15 seconds.
+
+- The host's Snapcast app must be connected. Keep the phone near the host, volume up.
+- To redo every connected phone, for example after one switches to a Bluetooth speaker: `su -c sh /data/adb/modules/snapparty/calibrate.sh`
+- Log: `/data/local/tmp/snapcal.log`. Calibrated phones: `/data/local/tmp/snapcal.done`.
+- You can still set the latency by hand in the web UI at `http://<host-ip>:1780`.
 
 ## Notes
 

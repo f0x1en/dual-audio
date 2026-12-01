@@ -3,4 +3,4 @@ name=Snapcast Host
 version=0.4
 versionCode=4
 author=dual-audio
-description=Synced audio host for Snapcast. Starts snapserver at boot and announces it on the network. Action toggles capture of all app audio.
+description=Synced audio host for Snapcast. Action switches the party on or off: snapserver, network announcement, per-phone latency calibration and capture of all app audio.
