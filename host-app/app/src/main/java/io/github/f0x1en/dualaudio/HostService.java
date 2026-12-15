@@ -119,6 +119,9 @@ public final class HostService extends Service {
                 .build();
         server = new SnapServer(PORT, RATE, 2, BUFFER_MS);
         control = new ControlServer(CONTROL_PORT, server);
+        for (java.util.Map.Entry<String, ?> e : getSharedPreferences("latency", MODE_PRIVATE).getAll().entrySet()) {
+            server.settingsOf(e.getKey())[0] = (Integer) e.getValue();
+        }
 
         AudioManager am = getSystemService(AudioManager.class);
         savedMediaVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
@@ -339,7 +342,7 @@ public final class HostService extends Service {
             return;
         }
         int guard = RATE * GUARD_MS / 1000, phase = guard + RATE * MEASURE_MS / 1000;
-        short[] rec = new short[(ids.size() + 1) * phase];
+        short[] rec = new short[(ids.size() + 2) * phase]; // host, each phone, host again
         int[] savedMute = new int[ids.size()];
         AudioRecord mic = null;
         StringBuilder result = new StringBuilder("Calibration:");
@@ -350,7 +353,7 @@ public final class HostService extends Service {
                             .setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
                     .setBufferSizeInBytes(RATE * 2)
                     .build();
-            status = "Calibrating: keep the phones near this one, about " + (ids.size() + 1) * 6 + " s";
+            status = "Calibrating: keep the phones near this one, about " + (ids.size() + 2) * 6 + " s";
             for (int i = 0; i < ids.size(); i++) {
                 int[] c = server.settingsOf(ids.get(i));
                 savedMute[i] = c[2];
@@ -367,6 +370,8 @@ public final class HostService extends Service {
                 readFully(mic, rec, (i + 1) * phase, (i + 2) * phase);
                 setMuted(ids.get(i), true);
             }
+            localMuted = false;
+            readFully(mic, rec, (ids.size() + 1) * phase, (ids.size() + 2) * phase); // this phone again
         } catch (Exception e) {
             Log.e(TAG, "calibrate", e);
             status = "Calibration failed: " + e.getMessage();
@@ -382,33 +387,52 @@ public final class HostService extends Service {
                 server.pushSettings(ids.get(i));
             }
         }
-        double[] ref = Chirp.phase(rec, guard, phase, CHIRP);
-        Log.i(TAG, "calibrate: host peak ratio " + ref[1]);
-        if (ref[1] < Chirp.MIN_PEAK_RATIO) {
-            status = "Calibration: this phone's own chirp was not heard. Turn its volume up.";
+        double ref = measure(rec, guard, phase, "host");
+        double ref2 = measure(rec, (ids.size() + 1) * phase + guard, (ids.size() + 2) * phase, "host again");
+        if (ref < 0 || ref2 < 0) {
+            status = "Calibration: this phone's own chirp was not heard clearly. Turn its volume up.";
+            return;
+        }
+        // same signal at start and end: the mic lost no samples and this phone's timing held
+        int hostDrift = Chirp.deltaMs(ref, ref2);
+        if (Math.abs(hostDrift) > 1) {
+            status = "Calibration: this phone moved " + hostDrift + " ms during the test, nothing changed. Try again.";
             return;
         }
         for (int i = 0; i < ids.size(); i++) {
-            double[] p = Chirp.phase(rec, (i + 1) * phase + guard, (i + 2) * phase, CHIRP);
             String name = ids.get(i);
             for (SnapServer.Session s : server.sessions()) {
                 if (name.equals(s.clientId) && s.hello != null) {
                     name = SnapServer.jsonString(s.hello, "HostName");
                 }
             }
-            Log.i(TAG, "calibrate: " + name + " peak ratio " + p[1]);
-            if (p[1] < Chirp.MIN_PEAK_RATIO) {
-                result.append("\n  ").append(name).append(": not heard, unchanged");
+            double p = measure(rec, (i + 1) * phase + guard, (i + 2) * phase, name);
+            if (p < 0) {
+                result.append("\n  ").append(name).append(": not heard clearly, unchanged");
                 continue;
             }
-            int deltaMs = Chirp.deltaMs(ref[0], p[0]);
+            int deltaMs = Chirp.deltaMs(ref, p);
             int[] c = server.settingsOf(ids.get(i));
             c[0] += deltaMs; // Snapcast plays a client earlier by its latency
             server.pushSettings(ids.get(i));
+            saveLatency(ids.get(i), c[0]);
             Log.i(TAG, "calibrate: " + name + " " + deltaMs + " ms behind, latency now " + c[0] + " ms");
             result.append("\n  ").append(name).append(": ").append(deltaMs).append(" ms behind, fixed");
         }
         status = result.toString();
+    }
+
+    // Chirp phase of rec[from, to), or -1 if too weak or its two halves disagree by more than 1 ms.
+    static double measure(short[] rec, int from, int to, String who) {
+        int mid = (from + to) / 2;
+        double[] all = Chirp.phase(rec, from, to, CHIRP);
+        int spread = Chirp.deltaMs(Chirp.phase(rec, from, mid, CHIRP)[0], Chirp.phase(rec, mid, to, CHIRP)[0]);
+        Log.i(TAG, "calibrate: " + who + " peak ratio " + all[1] + ", halves differ " + spread + " ms");
+        return all[1] >= Chirp.MIN_PEAK_RATIO && Math.abs(spread) <= 1 ? all[0] : -1;
+    }
+
+    void saveLatency(String id, int ms) {
+        getSharedPreferences("latency", MODE_PRIVATE).edit().putInt(id, ms).apply();
     }
 
     void setMuted(String id, boolean muted) {

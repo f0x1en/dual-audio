@@ -150,6 +150,10 @@ public final class ControlServer {
                 String id = p.getString("id");
                 snap.settingsOf(id)[0] = p.getInt("latency");
                 snap.pushSettings(id);
+                HostService host = HostService.instance;
+                if (host != null) {
+                    host.saveLatency(id, p.getInt("latency"));
+                }
                 return new JSONObject().put("latency", p.getInt("latency"));
             }
             case "Client.SetName":
