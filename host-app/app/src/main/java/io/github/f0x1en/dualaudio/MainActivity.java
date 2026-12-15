@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     static final int REQ_PERMS = 1, REQ_CAPTURE = 2;
 
     TextView text;
-    Button button;
+    Button button, calibrate;
     final Handler handler = new Handler(Looper.getMainLooper());
     final Runnable refresh = new Runnable() {
         @Override
@@ -44,10 +44,19 @@ public final class MainActivity extends Activity {
         text.setTextSize(18);
         button = new Button(this);
         button.setOnClickListener(v -> toggle());
+        calibrate = new Button(this);
+        calibrate.setText("Calibrate phones");
+        calibrate.setOnClickListener(v -> {
+            HostService svc = HostService.instance;
+            if (HostService.running && svc != null) {
+                svc.startCalibration();
+            }
+        });
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 96, 48, 48);
         root.addView(button);
+        root.addView(calibrate);
         root.addView(text);
         setContentView(root);
     }
@@ -93,6 +102,7 @@ public final class MainActivity extends Activity {
 
     void show() {
         button.setText(HostService.running ? "Stop syncing" : "Sync audio");
+        calibrate.setVisibility(HostService.running ? android.view.View.VISIBLE : android.view.View.GONE);
         StringBuilder s = new StringBuilder("\n").append(HostService.status).append('\n');
         HostService svc = HostService.instance;
         if (HostService.running && svc != null && svc.server != null) {

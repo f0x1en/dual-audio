@@ -47,6 +47,8 @@ public final class HostService extends Service {
 
     static volatile String status = "Stopped";
     static volatile boolean running;
+    static volatile boolean calibrating; // stream carries chirps instead of captured audio
+    volatile boolean localMuted;         // this phone plays silence (keeps timing)
 
     MediaProjection projection;
     SnapServer server;
@@ -180,6 +182,16 @@ public final class HostService extends Service {
                 } else {
                     tsUs = SnapServer.nowUs() - CHUNK_FRAMES * 1_000_000L / RATE;
                 }
+                if (calibrating) {
+                    for (int i = 0; i < CHUNK_FRAMES; i++) {
+                        int k = (int) ((frames + i) % RATE);
+                        short v = k < CHIRP.length ? (short) (CHIRP[k] * 0.8 * 32767) : 0;
+                        for (int ch = 0; ch < 2; ch++) {
+                            buf[i * 4 + ch * 2] = (byte) v;
+                            buf[i * 4 + ch * 2 + 1] = (byte) (v >> 8);
+                        }
+                    }
+                }
                 frames += CHUNK_FRAMES;
                 server.send(buf, buf.length, tsUs);
                 if (!playQueue.offer(new Object[]{tsUs, buf.clone()})) {
@@ -202,6 +214,7 @@ public final class HostService extends Service {
         long written = 0; // frames written to the track
         int chunks = 0;
         long padded = 0, skipped = 0; // frames, reset every log line
+        long avgNs = 0; // error averaged over about 1 s
         int peak = 0; // loudest sample, reset every log line
         byte[] silence = new byte[RATE * 4];
         track.play();
@@ -217,15 +230,22 @@ public final class HostService extends Service {
                     presentNs = System.nanoTime() + written * 1_000_000_000L / RATE; // not started yet
                 }
                 long errNs = presentNs - targetNs;
+                // timestamps jitter by about 2 ms: act on the average, except on big jumps
+                long e = Math.abs(errNs) > 20_000_000 ? errNs : (avgNs += (errNs - avgNs) / 50);
+                if (localMuted) {
+                    java.util.Arrays.fill(pcm, (byte) 0);
+                }
                 int skip = 0;
-                if (errNs < -MAX_ERROR_NS) {
-                    int pad = (int) Math.min(-errNs * RATE / 1_000_000_000L, RATE);
+                if (e < -MAX_ERROR_NS) {
+                    avgNs = 0;
+                    int pad = (int) Math.min(-e * RATE / 1_000_000_000L, RATE);
                     track.write(silence, 0, pad * 4);
                     written += pad;
                     padded += pad;
-                } else if (errNs > MAX_ERROR_NS && track.getPlaybackHeadPosition() > 0) {
+                } else if (e > MAX_ERROR_NS && track.getPlaybackHeadPosition() > 0) {
                     // the track starts only once its buffer is full, so skipping before then deadlocks
-                    skip = (int) Math.min(errNs * RATE / 1_000_000_000L, CHUNK_FRAMES);
+                    avgNs = 0;
+                    skip = (int) Math.min(e * RATE / 1_000_000_000L, CHUNK_FRAMES);
                 }
                 skipped += skip;
                 track.write(pcm, skip * 4, pcm.length - skip * 4);
@@ -247,6 +267,7 @@ public final class HostService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        calibrating = false;
         status = "Stopped";
         if (playThread != null) {
             playThread.interrupt();
@@ -288,6 +309,121 @@ public final class HostService extends Service {
             projection.stop();
         }
         instance = null;
+    }
+
+    static final double[] CHIRP = Chirp.chirp();
+    static final int GUARD_MS = 1500;   // after each switch, before measuring
+    static final int MEASURE_MS = 4000; // per phone
+
+    // Measure each connected phone against this phone's own player with the
+    // microphone, and add the difference to its Snapcast latency.
+    // Runs on its own thread; needs the app in the foreground (microphone).
+    Thread calibrateThread;
+
+    void startCalibration() {
+        if (calibrateThread == null || !calibrateThread.isAlive()) {
+            calibrateThread = new Thread(this::calibrate, "calibrate");
+            calibrateThread.start();
+        }
+    }
+
+    void calibrate() {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (SnapServer.Session s : server.sessions()) {
+            if (s.clientId != null && !ids.contains(s.clientId)) {
+                ids.add(s.clientId);
+            }
+        }
+        if (ids.isEmpty()) {
+            status = "Calibration: no phones connected";
+            return;
+        }
+        int guard = RATE * GUARD_MS / 1000, phase = guard + RATE * MEASURE_MS / 1000;
+        short[] rec = new short[(ids.size() + 1) * phase];
+        int[] savedMute = new int[ids.size()];
+        AudioRecord mic = null;
+        StringBuilder result = new StringBuilder("Calibration:");
+        try {
+            mic = new AudioRecord.Builder()
+                    .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION) // no AGC or noise suppression
+                    .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
+                    .setBufferSizeInBytes(RATE * 2)
+                    .build();
+            status = "Calibrating: keep the phones near this one, about " + (ids.size() + 1) * 6 + " s";
+            for (int i = 0; i < ids.size(); i++) {
+                int[] c = server.settingsOf(ids.get(i));
+                savedMute[i] = c[2];
+                c[2] = 1;
+                server.pushSettings(ids.get(i));
+            }
+            calibrating = true;
+            Thread.sleep(BUFFER_MS + 1000); // chirps reach the speakers one buffer later
+            mic.startRecording();
+            readFully(mic, rec, 0, phase); // this phone alone
+            localMuted = true;
+            for (int i = 0; i < ids.size(); i++) {
+                setMuted(ids.get(i), false);
+                readFully(mic, rec, (i + 1) * phase, (i + 2) * phase);
+                setMuted(ids.get(i), true);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "calibrate", e);
+            status = "Calibration failed: " + e.getMessage();
+            return;
+        } finally {
+            calibrating = false;
+            localMuted = false;
+            if (mic != null) {
+                mic.release();
+            }
+            for (int i = 0; i < ids.size(); i++) {
+                server.settingsOf(ids.get(i))[2] = savedMute[i];
+                server.pushSettings(ids.get(i));
+            }
+        }
+        double[] ref = Chirp.phase(rec, guard, phase, CHIRP);
+        Log.i(TAG, "calibrate: host peak ratio " + ref[1]);
+        if (ref[1] < Chirp.MIN_PEAK_RATIO) {
+            status = "Calibration: this phone's own chirp was not heard. Turn its volume up.";
+            return;
+        }
+        for (int i = 0; i < ids.size(); i++) {
+            double[] p = Chirp.phase(rec, (i + 1) * phase + guard, (i + 2) * phase, CHIRP);
+            String name = ids.get(i);
+            for (SnapServer.Session s : server.sessions()) {
+                if (name.equals(s.clientId) && s.hello != null) {
+                    name = SnapServer.jsonString(s.hello, "HostName");
+                }
+            }
+            Log.i(TAG, "calibrate: " + name + " peak ratio " + p[1]);
+            if (p[1] < Chirp.MIN_PEAK_RATIO) {
+                result.append("\n  ").append(name).append(": not heard, unchanged");
+                continue;
+            }
+            int deltaMs = Chirp.deltaMs(ref[0], p[0]);
+            int[] c = server.settingsOf(ids.get(i));
+            c[0] += deltaMs; // Snapcast plays a client earlier by its latency
+            server.pushSettings(ids.get(i));
+            Log.i(TAG, "calibrate: " + name + " " + deltaMs + " ms behind, latency now " + c[0] + " ms");
+            result.append("\n  ").append(name).append(": ").append(deltaMs).append(" ms behind, fixed");
+        }
+        status = result.toString();
+    }
+
+    void setMuted(String id, boolean muted) {
+        server.settingsOf(id)[2] = muted ? 1 : 0;
+        server.pushSettings(id);
+    }
+
+    static void readFully(AudioRecord rec, short[] buf, int from, int to) throws IOException {
+        while (from < to) {
+            int n = rec.read(buf, from, to - from);
+            if (n < 0) {
+                throw new IOException("AudioRecord.read() returned " + n);
+            }
+            from += n;
+        }
     }
 
     static volatile HostService instance;
