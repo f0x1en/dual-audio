@@ -40,6 +40,9 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         // volume keys change the alarm stream, which is how this phone plays the synced audio
         setVolumeControlStream(AudioManager.STREAM_ALARM);
+        if (!HostService.running) {
+            HostService.restoreVolume(this); // the last run was killed before it could
+        }
         text = new TextView(this);
         text.setTextSize(18);
         button = new Button(this);

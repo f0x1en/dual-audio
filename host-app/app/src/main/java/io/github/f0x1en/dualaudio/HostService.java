@@ -6,7 +6,9 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -58,7 +60,6 @@ public final class HostService extends Service {
     Thread captureThread, playThread;
     NsdManager.RegistrationListener nsdListener;
     WifiManager.WifiLock wifiLock;
-    int savedMediaVolume = -1;
     final BlockingQueue<Object[]> playQueue = new ArrayBlockingQueue<>(200);
 
     @Override
@@ -123,8 +124,12 @@ public final class HostService extends Service {
             server.settingsOf(e.getKey())[0] = (Integer) e.getValue();
         }
 
+        // stored first, so a killed run is undone by restoreVolume() at next app start or boot
         AudioManager am = getSystemService(AudioManager.class);
-        savedMediaVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        SharedPreferences vol = getSharedPreferences("volume", MODE_PRIVATE);
+        if (!vol.contains("media")) {
+            vol.edit().putInt("media", am.getStreamVolume(AudioManager.STREAM_MUSIC)).commit();
+        }
         am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
 
         WifiManager wm = getSystemService(WifiManager.class);
@@ -305,9 +310,7 @@ public final class HostService extends Service {
         if (wifiLock != null && wifiLock.isHeld()) {
             wifiLock.release();
         }
-        if (savedMediaVolume >= 0) {
-            getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_MUSIC, savedMediaVolume, 0);
-        }
+        restoreVolume(this);
         if (projection != null) {
             projection.stop();
         }
@@ -451,6 +454,15 @@ public final class HostService extends Service {
     }
 
     static volatile HostService instance;
+
+    // Put back the media volume that start() set to 0, if it is still stored.
+    static void restoreVolume(Context ctx) {
+        SharedPreferences vol = ctx.getSharedPreferences("volume", MODE_PRIVATE);
+        if (vol.contains("media")) {
+            ctx.getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_MUSIC, vol.getInt("media", 0), 0);
+            vol.edit().remove("media").commit();
+        }
+    }
 
     @Override
     public void onCreate() {
