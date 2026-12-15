@@ -114,6 +114,8 @@ public final class MainActivity extends Activity {
             for (String ip : ips()) {
                 s.append("  ").append(ip).append('\n');
             }
+            // Snapcast keeps the first address it found, and its player keeps it until restarted
+            s.append("\nNew network? In Snapcast: Settings, Scan for server, check the IP is one above, OK. Then stop and play.\n");
             s.append("\nVolume keys set the volume on this phone.");
         }
         text.setText(s);

@@ -71,7 +71,7 @@ The host fixes this by itself. When a phone connects for the first time, the hos
 ## Notes
 
 - Apps that opt out of audio capture are not captured.
-- After switching networks, the Snapcast app keeps the old server address until you open its server settings.
+- After switching networks, the Snapcast app keeps the old server address. Open its settings, tap **Scan for server** (or type the host IP), tap OK, then stop and play. Scan takes the first Snapcast server it finds, so check that the IP is the host's.
 - Starting the server makes Termux exempt from battery optimization, because Android blocks the network of idle background apps.
 - `snapcap/snapcapture.sh`, `snaphost.sh` and `snapplay.sh` are manual Termux scripts from before the Magisk module. `snapplay.sh` plays files into the pipe instead of capturing.
 
