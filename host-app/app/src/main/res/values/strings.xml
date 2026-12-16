@@ -1,0 +1,4 @@
+<resources>
+    <string name="volume_keys">Synced Audio volume keys</string>
+    <string name="volume_keys_description">While hosting, Synced Audio receives key events so volume up and down work even in apps like Instagram. Other keys pass through. No keys are saved or sent.</string>
+</resources>

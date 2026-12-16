@@ -193,6 +193,7 @@ public final class HostService extends Service {
         advertise();
 
         running = true;
+        VolumeKeys.updateFiltering();
         status = "Audio is synced";
         player = new SyncPlayer(AudioAttributes.USAGE_ALARM);
         captureThread = new Thread(this::captureLoop, "capture");
@@ -269,6 +270,7 @@ public final class HostService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        VolumeKeys.updateFiltering();
         calibrating = false;
         status = "Stopped";
         if (record != null) {

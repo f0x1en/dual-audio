@@ -17,6 +17,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".VolumeKeys" android:label="@string/volume_keys"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/volume_keys" />
+        </service>
         <service android:name=".HostService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
         <service android:name=".JoinService" android:exported="false"

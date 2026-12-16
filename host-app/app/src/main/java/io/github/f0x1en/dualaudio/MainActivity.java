@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     static final int REQ_PERMS = 1, REQ_CAPTURE = 2;
 
     TextView text;
-    Button button, join, calibrate;
+    Button button, join, calibrate, keys;
     final Handler handler = new Handler(Looper.getMainLooper());
     final Runnable refresh = new Runnable() {
         @Override
@@ -67,6 +67,10 @@ public final class MainActivity extends Activity {
         root.addView(button);
         root.addView(join);
         root.addView(calibrate);
+        keys = new Button(this);
+        keys.setText("Turn on volume keys");
+        keys.setOnClickListener(v -> startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        root.addView(keys);
         root.addView(text);
         setContentView(root);
     }
@@ -111,6 +115,17 @@ public final class MainActivity extends Activity {
     }
 
     void show() {
+        // no use without the key service; a running session stays stoppable
+        boolean gate = !VolumeKeys.enabled() && !HostService.running && !JoinService.running;
+        keys.setVisibility(gate ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (gate) {
+            button.setVisibility(android.view.View.GONE);
+            join.setVisibility(android.view.View.GONE);
+            calibrate.setVisibility(android.view.View.GONE);
+            text.setText("\nTurn on Synced Audio volume keys first, so the volume keys work in every app.\n\n"
+                    + "Tap the button, then Installed apps, Synced Audio volume keys, and turn it on.");
+            return;
+        }
         button.setText(HostService.running ? "Stop syncing" : "Sync audio");
         button.setVisibility(JoinService.running ? android.view.View.GONE : android.view.View.VISIBLE);
         join.setText(JoinService.running ? "Stop listening" : "Join synced audio");
