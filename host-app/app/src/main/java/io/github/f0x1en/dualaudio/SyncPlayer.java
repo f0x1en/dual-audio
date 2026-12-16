@@ -8,6 +8,7 @@ import android.util.Log;
 
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 // Plays 16-bit stereo PCM chunks, each at a given time on the monotonic clock.
 // The track's timestamp says when a written frame reaches the speaker; when
@@ -60,7 +61,17 @@ final class SyncPlayer {
         track.play();
         try {
             while (true) {
-                Object[] c = queue.take();
+                Object[] c = queue.poll(20, TimeUnit.MILLISECONDS);
+                if (c == null) {
+                    // A network gap must not drain the track: once empty, Android may drop it
+                    // and never resume it, even after new writes (seen on an A20).
+                    long head = Integer.toUnsignedLong(track.getPlaybackHeadPosition());
+                    if (head > 0 && written - head < RATE / 5) {
+                        track.write(silence, 0, RATE / 50 * 4);
+                        written += RATE / 50;
+                    }
+                    continue;
+                }
                 long targetNs = (long) c[0];
                 byte[] pcm = (byte[]) c[1];
                 int frames = pcm.length / 4;
