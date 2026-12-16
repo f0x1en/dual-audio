@@ -115,8 +115,8 @@ public final class MainActivity extends Activity {
         button.setVisibility(JoinService.running ? android.view.View.GONE : android.view.View.VISIBLE);
         join.setText(JoinService.running ? "Stop listening" : "Join synced audio");
         join.setVisibility(HostService.running ? android.view.View.GONE : android.view.View.VISIBLE);
-        // a joined phone plays as media; the host plays as alarm (see HostService)
-        setVolumeControlStream(JoinService.running ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM);
+        // a joined phone plays as media; on the host the keys go to its "Synced Audio" session (see HostService)
+        setVolumeControlStream(JoinService.running ? AudioManager.STREAM_MUSIC : AudioManager.USE_DEFAULT_STREAM_TYPE);
         calibrate.setVisibility(HostService.running ? android.view.View.VISIBLE : android.view.View.GONE);
         StringBuilder s = new StringBuilder("\n").append(JoinService.running ? JoinService.status : HostService.status).append('\n');
         HostService svc = HostService.instance;
