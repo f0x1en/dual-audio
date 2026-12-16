@@ -63,7 +63,9 @@ public final class HostService extends Service {
     NsdManager.RegistrationListener nsdListener;
     WifiManager.WifiLock wifiLock;
     BroadcastReceiver volumeReceiver;
+    long quietUntilNs; // volume events before this come from our own muteMedia()
     MediaSession session;
+    VolumeProvider volume; // the session's "Synced Audio" volume
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -128,28 +130,46 @@ public final class HostService extends Service {
         if (!vol.contains("media")) {
             vol.edit().putInt("media", am.getStreamVolume(AudioManager.STREAM_MUSIC)).commit();
         }
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
-        // Volume keys in another app raise media volume, and that app then plays here unsynced:
-        // keep media at 0 and pass each step up on to this phone's synced (alarm) volume.
-        // shortcut: volume down in another app does nothing (media is already 0); use this app's keys
+        muteMedia(am);
+        quietUntilNs = System.nanoTime() + 300_000_000L;
+        // Some apps (Instagram) take the volume keys themselves and change media volume.
+        // Media sits at 1 but muted, so their step up or down shows as 2 or 0:
+        // pass it on to the synced (alarm) volume and put media back.
         volumeReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
-                int steps = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                if (steps > 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
-                    for (; steps > 0; steps--) {
-                        am.adjustStreamVolume(AudioManager.STREAM_ALARM, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
-                    }
+                // Android reports our own reset late, as a step down: ignore it
+                if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC
+                        || System.nanoTime() < quietUntilNs) {
+                    return;
                 }
+                int steps; // up if > 0
+                if ("android.media.STREAM_MUTE_CHANGED_ACTION".equals(i.getAction())) {
+                    steps = am.isStreamMute(AudioManager.STREAM_MUSIC) ? 0 : 1; // a step up first unmutes
+                } else {
+                    int v = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", 1);
+                    int prev = i.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", v);
+                    steps = v == prev ? 0 : v - 1;
+                }
+                if (steps == 0) {
+                    return;
+                }
+                muteMedia(am);
+                quietUntilNs = System.nanoTime() + 300_000_000L;
+                for (int n = Math.abs(steps); n > 0; n--) {
+                    am.adjustStreamVolume(AudioManager.STREAM_ALARM, steps > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
+                }
+                volume.setCurrentVolume(am.getStreamVolume(AudioManager.STREAM_ALARM));
             }
         };
-        registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
+        IntentFilter volumeActions = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+        volumeActions.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+        registerReceiver(volumeReceiver, volumeActions, RECEIVER_NOT_EXPORTED);
         // A remote-volume session, as casting apps use: volume keys in any app, up and down,
         // then set this phone's synced (alarm) volume instead of media volume.
         session = new MediaSession(this, TAG);
         session.setCallback(new MediaSession.Callback() {}); // without one, volume callbacks are never delivered
-        session.setPlaybackToRemote(new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,
+        volume = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,
                 am.getStreamMaxVolume(AudioManager.STREAM_ALARM), am.getStreamVolume(AudioManager.STREAM_ALARM)) {
             @Override
             public void onAdjustVolume(int direction) {
@@ -162,7 +182,8 @@ public final class HostService extends Service {
                 am.setStreamVolume(AudioManager.STREAM_ALARM, volume, 0);
                 setCurrentVolume(am.getStreamVolume(AudioManager.STREAM_ALARM));
             }
-        });
+        };
+        session.setPlaybackToRemote(volume);
         session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1).build());
         session.setActive(true);
 
@@ -443,10 +464,18 @@ public final class HostService extends Service {
     static volatile HostService instance;
 
     // Put back the media volume that start() set to 0, if it is still stored.
+    // Media volume 1 and muted: other apps are silent here (capture does not depend on it).
+    static void muteMedia(AudioManager am) {
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0);
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+    }
+
     static void restoreVolume(Context ctx) {
         SharedPreferences vol = ctx.getSharedPreferences("volume", MODE_PRIVATE);
         if (vol.contains("media")) {
-            ctx.getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_MUSIC, vol.getInt("media", 0), 0);
+            AudioManager am = ctx.getSystemService(AudioManager.class);
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, vol.getInt("media", 0), 0);
             vol.edit().remove("media").commit();
         }
     }
