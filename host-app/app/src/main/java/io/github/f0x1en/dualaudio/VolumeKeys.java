@@ -43,7 +43,7 @@ public final class VolumeKeys extends AccessibilityService {
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
         HostService host = HostService.instance;
-        if (!HostService.running || host == null || host.volume == null) {
+        if (!HostService.running || host == null || host.session == null) {
             return false;
         }
         int key = event.getKeyCode();
@@ -51,8 +51,9 @@ public final class VolumeKeys extends AccessibilityService {
             return false;
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            host.volume.onAdjustVolume(key == KeyEvent.KEYCODE_VOLUME_UP
-                    ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER);
+            // through the session, not the provider, so the system shows the "Synced Audio" slider
+            host.session.getController().adjustVolume(key == KeyEvent.KEYCODE_VOLUME_UP
+                    ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
         }
         return true;
     }
