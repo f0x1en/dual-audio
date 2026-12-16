@@ -7,8 +7,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
@@ -57,6 +59,7 @@ public final class HostService extends Service {
     Thread captureThread;
     NsdManager.RegistrationListener nsdListener;
     WifiManager.WifiLock wifiLock;
+    BroadcastReceiver volumeReceiver;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -122,6 +125,22 @@ public final class HostService extends Service {
             vol.edit().putInt("media", am.getStreamVolume(AudioManager.STREAM_MUSIC)).commit();
         }
         am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+        // Volume keys in another app raise media volume, and that app then plays here unsynced:
+        // keep media at 0 and pass each step up on to this phone's synced (alarm) volume.
+        // shortcut: volume down in another app does nothing (media is already 0); use this app's keys
+        volumeReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                int steps = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                if (steps > 0) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+                    for (; steps > 0; steps--) {
+                        am.adjustStreamVolume(AudioManager.STREAM_ALARM, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                    }
+                }
+            }
+        };
+        registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
 
         WifiManager wm = getSystemService(WifiManager.class);
         wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, TAG);
@@ -233,6 +252,9 @@ public final class HostService extends Service {
         }
         if (wifiLock != null && wifiLock.isHeld()) {
             wifiLock.release();
+        }
+        if (volumeReceiver != null) {
+            unregisterReceiver(volumeReceiver); // before restoreVolume(), which it would undo
         }
         restoreVolume(this);
         if (projection != null) {
