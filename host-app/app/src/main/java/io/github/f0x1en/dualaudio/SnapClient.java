@@ -94,6 +94,9 @@ public final class SnapClient {
                 best = i;
             }
         }
+        if (samples % 10 == 0) { // every 5 s; on Android under logcat tag System.out
+            System.out.println("clock diff " + diff[best] + " us, best round trip " + rtt[best] + " us");
+        }
         diffUs = diff[best];
     }
 

@@ -257,7 +257,15 @@ public final class HostService extends Service {
         }
     }
 
+    // A network gap or a noise can spoil one run; the checks below reject it, so try again.
     void calibrate() {
+        for (int i = 1; i <= 3 && !calibrateOnce(); i++) {
+            Log.i(TAG, "calibrate: run " + i + " of 3 rejected");
+        }
+    }
+
+    // False if a measurement was rejected and another run may succeed.
+    boolean calibrateOnce() {
         java.util.List<String> ids = new java.util.ArrayList<>();
         for (SnapServer.Session s : server.sessions()) {
             if (s.clientId != null && !ids.contains(s.clientId)) {
@@ -266,13 +274,14 @@ public final class HostService extends Service {
         }
         if (ids.isEmpty()) {
             status = "Calibration: no phones connected";
-            return;
+            return true;
         }
         int guard = RATE * GUARD_MS / 1000, phase = guard + RATE * MEASURE_MS / 1000;
         short[] rec = new short[(ids.size() + 2) * phase]; // host, each phone, host again
         int[] savedMute = new int[ids.size()];
         AudioRecord mic = null;
         StringBuilder result = new StringBuilder("Calibration:");
+        boolean allHeard = true;
         try {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw new IOException("no microphone permission");
@@ -305,7 +314,7 @@ public final class HostService extends Service {
         } catch (Exception e) {
             Log.e(TAG, "calibrate", e);
             status = "Calibration failed: " + e.getMessage();
-            return;
+            return true;
         } finally {
             calibrating = false;
             player.muted = false;
@@ -321,13 +330,13 @@ public final class HostService extends Service {
         double ref2 = measure(rec, (ids.size() + 1) * phase + guard, (ids.size() + 2) * phase, "host again");
         if (ref < 0 || ref2 < 0) {
             status = "Calibration: this phone's own chirp was not heard clearly. Turn its volume up.";
-            return;
+            return false;
         }
         // same signal at start and end: the mic lost no samples and this phone's timing held
         int hostDrift = Chirp.deltaMs(ref, ref2);
         if (Math.abs(hostDrift) > 1) {
             status = "Calibration: this phone moved " + hostDrift + " ms during the test, nothing changed. Try again.";
-            return;
+            return false;
         }
         for (int i = 0; i < ids.size(); i++) {
             String name = ids.get(i);
@@ -339,6 +348,7 @@ public final class HostService extends Service {
             double p = measure(rec, (i + 1) * phase + guard, (i + 2) * phase, name);
             if (p < 0) {
                 result.append("\n  ").append(name).append(": not heard clearly, unchanged");
+                allHeard = false;
                 continue;
             }
             int deltaMs = Chirp.deltaMs(ref, p);
@@ -350,6 +360,7 @@ public final class HostService extends Service {
             result.append("\n  ").append(name).append(": ").append(deltaMs).append(" ms behind, fixed");
         }
         status = result.toString();
+        return allHeard;
     }
 
     // Chirp phase of rec[from, to), or -1 if too weak or its two halves disagree by more than 1 ms.
