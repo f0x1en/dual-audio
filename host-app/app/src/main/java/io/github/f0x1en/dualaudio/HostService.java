@@ -20,6 +20,9 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
+import android.media.VolumeProvider;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.nsd.NsdManager;
@@ -60,6 +63,7 @@ public final class HostService extends Service {
     NsdManager.RegistrationListener nsdListener;
     WifiManager.WifiLock wifiLock;
     BroadcastReceiver volumeReceiver;
+    MediaSession session;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -141,6 +145,26 @@ public final class HostService extends Service {
             }
         };
         registerReceiver(volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
+        // A remote-volume session, as casting apps use: volume keys in any app, up and down,
+        // then set this phone's synced (alarm) volume instead of media volume.
+        session = new MediaSession(this, TAG);
+        session.setCallback(new MediaSession.Callback() {}); // without one, volume callbacks are never delivered
+        session.setPlaybackToRemote(new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,
+                am.getStreamMaxVolume(AudioManager.STREAM_ALARM), am.getStreamVolume(AudioManager.STREAM_ALARM)) {
+            @Override
+            public void onAdjustVolume(int direction) {
+                am.adjustStreamVolume(AudioManager.STREAM_ALARM, direction, 0);
+                setCurrentVolume(am.getStreamVolume(AudioManager.STREAM_ALARM));
+            }
+
+            @Override
+            public void onSetVolumeTo(int volume) {
+                am.setStreamVolume(AudioManager.STREAM_ALARM, volume, 0);
+                setCurrentVolume(am.getStreamVolume(AudioManager.STREAM_ALARM));
+            }
+        });
+        session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1).build());
+        session.setActive(true);
 
         WifiManager wm = getSystemService(WifiManager.class);
         wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, TAG);
@@ -252,6 +276,9 @@ public final class HostService extends Service {
         }
         if (wifiLock != null && wifiLock.isHeld()) {
             wifiLock.release();
+        }
+        if (session != null) {
+            session.release();
         }
         if (volumeReceiver != null) {
             unregisterReceiver(volumeReceiver); // before restoreVolume(), which it would undo
