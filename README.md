@@ -4,6 +4,17 @@ Play the same audio on several phones at once, in sync, to make it louder.
 
 One rooted Android phone is the host. It captures the audio of any app (Spotify, YouTube, a local player) and serves it with [Snapcast](https://github.com/badaix/snapcast). The other phones, and the host itself, play it through the Snapcast Android app. Snapcast keeps every client in sync continuously, so playback does not drift over time.
 
+## Synced Audio app (no root)
+
+`host-app/` is one Android app (Android 10 or newer) for every phone, rooted or not.
+
+- **Sync audio**: this phone shares what its apps play. It captures the audio with Android's playback capture, serves it to the other phones, and plays it itself in sync. **Calibrate phones** measures each phone's delay with the microphone.
+- **Join synced audio**: this phone finds the sharing phone on the same Wi-Fi or hotspot by itself, plays in sync, and reconnects after a drop or network change.
+
+The host also works with the Snapcast app as a client. Build: `cd host-app && gradle assembleDebug` (needs the Android SDK; set `sdk.dir` in `local.properties`).
+
+The rest of this README describes the original rooted setup.
+
 ## How it works
 
 - **snapserver** runs on the host in Termux (`pkg install snapcast-server`) and reads raw PCM from a pipe.

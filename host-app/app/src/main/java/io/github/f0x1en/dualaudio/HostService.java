@@ -1,5 +1,6 @@
 package io.github.f0x1en.dualaudio;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -9,6 +10,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -16,7 +18,6 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
-import android.media.AudioTrack;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.nsd.NsdManager;
@@ -28,8 +29,6 @@ import android.os.Looper;
 import android.util.Log;
 
 import java.io.IOException;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 
 // Synced audio: capture what other apps play (MediaProjection playback capture),
 // serve it to Snapcast clients, and play it on this phone in sync with them.
@@ -45,22 +44,19 @@ public final class HostService extends Service {
     static final int RATE = 48000;
     static final int CHUNK_FRAMES = RATE / 50; // 20 ms, like snapserver
     static final int BUFFER_MS = 1000;         // snapserver default
-    static final long MAX_ERROR_NS = 2_000_000; // local playback correction threshold
 
     static volatile String status = "Stopped";
     static volatile boolean running;
     static volatile boolean calibrating; // stream carries chirps instead of captured audio
-    volatile boolean localMuted;         // this phone plays silence (keeps timing)
 
     MediaProjection projection;
     SnapServer server;
     ControlServer control;
     AudioRecord record;
-    AudioTrack track;
-    Thread captureThread, playThread;
+    SyncPlayer player; // this phone's own copy of the stream
+    Thread captureThread;
     NsdManager.RegistrationListener nsdListener;
     WifiManager.WifiLock wifiLock;
-    final BlockingQueue<Object[]> playQueue = new ArrayBlockingQueue<>(200);
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -104,19 +100,14 @@ public final class HostService extends Service {
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 .build();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw new IOException("no microphone permission");
+        }
         record = new AudioRecord.Builder()
                 .setAudioPlaybackCaptureConfig(capture)
                 .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build())
                 .setBufferSizeInBytes(CHUNK_FRAMES * 4 * 10)
-                .build();
-        track = new AudioTrack.Builder()
-                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                .setBufferSizeInBytes(RATE * 4 * (BUFFER_MS + 500) / 1000)
-                .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
         server = new SnapServer(PORT, RATE, 2, BUFFER_MS);
         control = new ControlServer(CONTROL_PORT, server);
@@ -139,10 +130,9 @@ public final class HostService extends Service {
 
         running = true;
         status = "Audio is synced";
+        player = new SyncPlayer(AudioAttributes.USAGE_ALARM);
         captureThread = new Thread(this::captureLoop, "capture");
-        playThread = new Thread(this::playLoop, "play");
         captureThread.start();
-        playThread.start();
     }
 
     // Announce the server via mDNS. Snapcast apps only accept names starting with "Snapcast".
@@ -202,9 +192,7 @@ public final class HostService extends Service {
                 }
                 frames += CHUNK_FRAMES;
                 server.send(buf, buf.length, tsUs);
-                if (!playQueue.offer(new Object[]{tsUs, buf.clone()})) {
-                    Log.w(TAG, "local player behind, chunk dropped");
-                }
+                player.offer((tsUs + BUFFER_MS * 1000L) * 1000, buf.clone()); // as Snapcast clients do
             }
         } catch (Exception e) {
             if (running) {
@@ -214,72 +202,11 @@ public final class HostService extends Service {
         }
     }
 
-    // Play each chunk at its capture time + BUFFER_MS, as Snapcast clients do.
-    // The track's timestamp says when a written frame reaches the speaker; when
-    // that is off by more than MAX_ERROR_NS, drop frames or insert silence.
-    void playLoop() {
-        AudioTimestamp ts = new AudioTimestamp();
-        long written = 0; // frames written to the track
-        int chunks = 0;
-        long padded = 0, skipped = 0; // frames, reset every log line
-        long avgNs = 0; // error averaged over about 1 s
-        int peak = 0; // loudest sample, reset every log line
-        byte[] silence = new byte[RATE * 4];
-        track.play();
-        try {
-            while (running) {
-                Object[] c = playQueue.take();
-                long targetNs = ((long) c[0] + BUFFER_MS * 1000L) * 1000;
-                byte[] pcm = (byte[]) c[1];
-                long presentNs; // when the next written frame will play
-                if (track.getTimestamp(ts)) {
-                    presentNs = ts.nanoTime + (written - ts.framePosition) * 1_000_000_000L / RATE;
-                } else {
-                    presentNs = System.nanoTime() + written * 1_000_000_000L / RATE; // not started yet
-                }
-                long errNs = presentNs - targetNs;
-                // timestamps jitter by about 2 ms: act on the average, except on big jumps
-                long e = Math.abs(errNs) > 20_000_000 ? errNs : (avgNs += (errNs - avgNs) / 50);
-                if (localMuted) {
-                    java.util.Arrays.fill(pcm, (byte) 0);
-                }
-                int skip = 0;
-                if (e < -MAX_ERROR_NS) {
-                    avgNs = 0;
-                    int pad = (int) Math.min(-e * RATE / 1_000_000_000L, RATE);
-                    track.write(silence, 0, pad * 4);
-                    written += pad;
-                    padded += pad;
-                } else if (e > MAX_ERROR_NS && track.getPlaybackHeadPosition() > 0) {
-                    // the track starts only once its buffer is full, so skipping before then deadlocks
-                    avgNs = 0;
-                    skip = (int) Math.min(e * RATE / 1_000_000_000L, CHUNK_FRAMES);
-                }
-                skipped += skip;
-                track.write(pcm, skip * 4, pcm.length - skip * 4);
-                written += CHUNK_FRAMES - skip;
-                for (int i = 0; i + 1 < pcm.length; i += 2) {
-                    peak = Math.max(peak, Math.abs((short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8))));
-                }
-                if (++chunks % 250 == 0) { // every 5 s
-                    Log.d(TAG, "local playback " + errNs / 1000 + " us off, peak " + peak + ", "
-                            + server.clientCount() + " clients, padded " + padded * 1000 / RATE
-                            + " ms, skipped " + skipped * 1000 / RATE + " ms in 5 s");
-                    padded = skipped = peak = 0;
-                }
-            }
-        } catch (InterruptedException ignored) {
-        }
-    }
-
     @Override
     public void onDestroy() {
         running = false;
         calibrating = false;
         status = "Stopped";
-        if (playThread != null) {
-            playThread.interrupt();
-        }
         if (record != null) {
             record.stop(); // unblocks read()
         }
@@ -287,22 +214,19 @@ public final class HostService extends Service {
             if (captureThread != null) {
                 captureThread.join(1000);
             }
-            if (playThread != null) {
-                playThread.join(1000);
-            }
         } catch (InterruptedException ignored) {
         }
         if (record != null) {
             record.release();
         }
-        if (track != null) {
-            track.release();
-        }
-        if (server != null) {
-            server.close();
+        if (player != null) {
+            player.release();
         }
         if (control != null) {
             control.close();
+        }
+        if (server != null) {
+            server.close();
         }
         if (nsdListener != null) {
             getSystemService(NsdManager.class).unregisterService(nsdListener);
@@ -350,6 +274,9 @@ public final class HostService extends Service {
         AudioRecord mic = null;
         StringBuilder result = new StringBuilder("Calibration:");
         try {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            throw new IOException("no microphone permission");
+        }
             mic = new AudioRecord.Builder()
                     .setAudioSource(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION) // no AGC or noise suppression
                     .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -367,13 +294,13 @@ public final class HostService extends Service {
             Thread.sleep(BUFFER_MS + 1000); // chirps reach the speakers one buffer later
             mic.startRecording();
             readFully(mic, rec, 0, phase); // this phone alone
-            localMuted = true;
+            player.muted = true;
             for (int i = 0; i < ids.size(); i++) {
                 setMuted(ids.get(i), false);
                 readFully(mic, rec, (i + 1) * phase, (i + 2) * phase);
                 setMuted(ids.get(i), true);
             }
-            localMuted = false;
+            player.muted = false;
             readFully(mic, rec, (ids.size() + 1) * phase, (ids.size() + 2) * phase); // this phone again
         } catch (Exception e) {
             Log.e(TAG, "calibrate", e);
@@ -381,7 +308,7 @@ public final class HostService extends Service {
             return;
         } finally {
             calibrating = false;
-            localMuted = false;
+            player.muted = false;
             if (mic != null) {
                 mic.release();
             }

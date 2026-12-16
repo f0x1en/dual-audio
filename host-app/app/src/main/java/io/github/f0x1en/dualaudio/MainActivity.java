@@ -19,13 +19,13 @@ import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Collections;
 
-// One button: start or stop syncing.
+// Share this phone's audio (host), or join a phone that shares it.
 public final class MainActivity extends Activity {
 
     static final int REQ_PERMS = 1, REQ_CAPTURE = 2;
 
     TextView text;
-    Button button, calibrate;
+    Button button, join, calibrate;
     final Handler handler = new Handler(Looper.getMainLooper());
     final Runnable refresh = new Runnable() {
         @Override
@@ -38,8 +38,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        // volume keys change the alarm stream, which is how this phone plays the synced audio
-        setVolumeControlStream(AudioManager.STREAM_ALARM);
         if (!HostService.running) {
             HostService.restoreVolume(this); // the last run was killed before it could
         }
@@ -47,6 +45,14 @@ public final class MainActivity extends Activity {
         text.setTextSize(18);
         button = new Button(this);
         button.setOnClickListener(v -> toggle());
+        join = new Button(this);
+        join.setOnClickListener(v -> {
+            if (JoinService.running) {
+                stopService(new Intent(this, JoinService.class));
+            } else {
+                startForegroundService(new Intent(this, JoinService.class));
+            }
+        });
         calibrate = new Button(this);
         calibrate.setText("Calibrate phones");
         calibrate.setOnClickListener(v -> {
@@ -59,6 +65,7 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 96, 48, 48);
         root.addView(button);
+        root.addView(join);
         root.addView(calibrate);
         root.addView(text);
         setContentView(root);
@@ -105,12 +112,18 @@ public final class MainActivity extends Activity {
 
     void show() {
         button.setText(HostService.running ? "Stop syncing" : "Sync audio");
+        button.setVisibility(JoinService.running ? android.view.View.GONE : android.view.View.VISIBLE);
+        join.setText(JoinService.running ? "Stop listening" : "Join synced audio");
+        join.setVisibility(HostService.running ? android.view.View.GONE : android.view.View.VISIBLE);
+        // a joined phone plays as media; the host plays as alarm (see HostService)
+        setVolumeControlStream(JoinService.running ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_ALARM);
         calibrate.setVisibility(HostService.running ? android.view.View.VISIBLE : android.view.View.GONE);
-        StringBuilder s = new StringBuilder("\n").append(HostService.status).append('\n');
+        StringBuilder s = new StringBuilder("\n").append(JoinService.running ? JoinService.status : HostService.status).append('\n');
         HostService svc = HostService.instance;
         if (HostService.running && svc != null && svc.server != null) {
             s.append(svc.server.clientCount()).append(" phone(s) connected\n\n")
-                    .append("Other phones: open Snapcast, it finds this phone by itself. Or enter:\n");
+                    .append("Other phones: open this app and tap Join synced audio.\n")
+                    .append("Or open Snapcast, it finds this phone by itself. Or enter:\n");
             for (String ip : ips()) {
                 s.append("  ").append(ip).append('\n');
             }

@@ -42,6 +42,9 @@ public final class ControlServer {
     }
 
     public void close() {
+        // closing SnapServer later fires disconnects; sending those from the main thread crashes
+        snap.onClient = (id, connected) -> {
+        };
         try {
             socket.close();
         } catch (IOException ignored) {
